@@ -7,6 +7,7 @@ ignore = []
 [licenses]
 confidence-threshold = 0.93
 unused-allowed-license = "allow"
+include-dev = true
 allow = [
   "0BSD",
   "AGPL-3.0-or-later",
@@ -27,6 +28,7 @@ ignore = false
 
 [bans]
 multiple-versions = "warn"
+multiple-versions-include-dev = true
 wildcards = "deny"
 
 [sources]
