@@ -13,6 +13,8 @@ import {
   buildLocalRelayArguments,
   buildTerminalBenchmarkEnvironment,
   summarizeSamples,
+  summarizeTerminalRuns,
+  validateCachedBenchmarks,
   waitForChildExit,
 } from "./baseline-lib.mjs";
 
@@ -208,27 +210,6 @@ async function runTerminalBenchmark(run) {
     paseoHome: artifact.paseoHome,
     levels: artifact.levels,
   };
-}
-
-function summarizeTerminalRuns(runs) {
-  const summaries = {};
-  const levelIds = runs[0]?.levels?.map((level) => level.id) ?? [];
-  for (const levelId of levelIds) {
-    const entries = runs.map((run) => run.levels.find((level) => level.id === levelId));
-    if (entries.some((entry) => !entry)) {
-      throw new Error(`terminal benchmark level ${levelId} was missing from one or more runs`);
-    }
-    summaries[levelId] = {
-      echoP50Ms: summarizeSamples(entries.map((entry) => entry.echo.latencyMs.p50)),
-      echoP95Ms: summarizeSamples(entries.map((entry) => entry.echo.latencyMs.p95)),
-      pingP50Ms: summarizeSamples(entries.map((entry) => entry.pingMs.p50)),
-      pingP95Ms: summarizeSamples(entries.map((entry) => entry.pingMs.p95)),
-      burstDrainMs: summarizeSamples(entries.map((entry) => entry.burst.drainMs)),
-      burstGapP95Ms: summarizeSamples(entries.map((entry) => entry.burst.interFrameGapMs.p95)),
-      snapshotFrames: summarizeSamples(entries.map((entry) => entry.burst.snapshotFrames)),
-    };
-  }
-  return summaries;
 }
 
 async function captureTerminalBenchmarks() {
@@ -511,26 +492,10 @@ async function captureResourceSamples() {
 
 async function loadExistingBenchmarks(outputPath) {
   const existing = JSON.parse(await readFile(outputPath, outputEncoding));
-  const terminal = existing.rawSamples?.terminal;
-  const relayLatencyMs = existing.rawSamples?.relayLatencyMs;
-  if (!Array.isArray(terminal) || terminal.length !== terminalRunCount) {
-    throw new Error(
-      `--skip-existing-benchmarks requires ${terminalRunCount} terminal samples in ${outputPath}`,
-    );
-  }
-  if (!Array.isArray(relayLatencyMs) || relayLatencyMs.length !== relaySampleCount) {
-    throw new Error(
-      `--skip-existing-benchmarks requires ${relaySampleCount} relay samples in ${outputPath}`,
-    );
-  }
-  return {
-    terminal: { runs: terminal, summary: existing.summaries.terminal },
-    relay: {
-      samples: relayLatencyMs,
-      summary: existing.summaries.relayLatencyMs,
-      isolation: existing.isolation.relay,
-    },
-  };
+  return validateCachedBenchmarks(existing, outputPath, {
+    terminal: terminalRunCount,
+    relay: relaySampleCount,
+  });
 }
 
 async function captureMetadata() {
