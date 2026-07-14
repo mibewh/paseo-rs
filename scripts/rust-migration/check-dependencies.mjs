@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PORTABLE_PACKAGES = new Set(["paseo-wire", "paseo-core", "paseo-client-core"]);
@@ -8,23 +8,192 @@ const CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 const POLICY_URL = new URL("../../docs/rust-migration/dependencies.json", import.meta.url);
 const WORKSPACE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
+function compareVersions(left, right) {
+  for (let index = 0; index < 3; index += 1) {
+    if (left[index] !== right[index]) {
+      return left[index] - right[index];
+    }
+  }
+  return 0;
+}
+
+function parseVersion(value) {
+  if (value.includes("-")) {
+    return null;
+  }
+  const match = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(value);
+  if (!match) {
+    return null;
+  }
+  const specified = match.slice(1).filter((part) => part !== undefined).length;
+  return {
+    specified,
+    version: match.slice(1, 4).map((part) => Number(part ?? 0)),
+  };
+}
+
+function incrementVersion(version, index) {
+  const upper = [...version];
+  upper[index] += 1;
+  for (let reset = index + 1; reset < upper.length; reset += 1) {
+    upper[reset] = 0;
+  }
+  return upper;
+}
+
+function caretUpper({ specified, version }) {
+  const nonZero = version.findIndex((part) => part !== 0);
+  if (nonZero >= 0) {
+    return incrementVersion(version, nonZero);
+  }
+  return incrementVersion(version, Math.max(0, specified - 1));
+}
+
+function tighterLower(current, candidate) {
+  if (!candidate) {
+    return current;
+  }
+  if (!current) {
+    return candidate;
+  }
+  const comparison = compareVersions(candidate.version, current.version);
+  if (comparison !== 0) {
+    return comparison > 0 ? candidate : current;
+  }
+  return { version: current.version, inclusive: current.inclusive && candidate.inclusive };
+}
+
+function tighterUpper(current, candidate) {
+  if (!candidate) {
+    return current;
+  }
+  if (!current) {
+    return candidate;
+  }
+  const comparison = compareVersions(candidate.version, current.version);
+  if (comparison !== 0) {
+    return comparison < 0 ? candidate : current;
+  }
+  return { version: current.version, inclusive: current.inclusive && candidate.inclusive };
+}
+
+function wildcardRange(value) {
+  const parts = value.split(".");
+  const wildcardIndex = parts.findIndex((part) => part === "*" || /^x$/i.test(part));
+  if (wildcardIndex < 1 || parts.slice(wildcardIndex).some((part) => !/^(?:\*|x)$/i.test(part))) {
+    return null;
+  }
+  const parsed = parseVersion(parts.slice(0, wildcardIndex).join("."));
+  if (!parsed) {
+    return null;
+  }
+  return {
+    lower: { version: parsed.version, inclusive: true },
+    upper: {
+      version: incrementVersion(parsed.version, wildcardIndex - 1),
+      inclusive: false,
+    },
+  };
+}
+
+function comparatorRange(comparator) {
+  const match = /^(>=|<=|>|<|=|\^|~)?(.+)$/.exec(comparator.trim());
+  if (!match) {
+    return null;
+  }
+  const operator = match[1] ?? "^";
+  const value = match[2];
+  if (/[x*]/i.test(value)) {
+    return operator === "^" ? wildcardRange(value) : null;
+  }
+  const parsed = parseVersion(value);
+  if (!parsed) {
+    return null;
+  }
+  const bound = {
+    version: parsed.version,
+    inclusive: !operator.includes(">") || operator === ">=",
+  };
+
+  if (operator === ">=" || operator === ">") {
+    return { lower: bound, upper: null };
+  }
+  if (operator === "<=" || operator === "<") {
+    return {
+      lower: null,
+      upper: { version: parsed.version, inclusive: operator === "<=" },
+    };
+  }
+  if (operator === "=") {
+    return parsed.specified === 3
+      ? {
+          lower: { version: parsed.version, inclusive: true },
+          upper: { version: parsed.version, inclusive: true },
+        }
+      : null;
+  }
+  const upper =
+    operator === "~"
+      ? incrementVersion(parsed.version, parsed.specified === 1 ? 0 : 1)
+      : caretUpper(parsed);
+  return {
+    lower: { version: parsed.version, inclusive: true },
+    upper: { version: upper, inclusive: false },
+  };
+}
+
+function parseRequirementBranch(branch) {
+  const comparators = branch.split(",").map((part) => part.trim());
+  if (comparators.some((part) => part.length === 0)) {
+    return null;
+  }
+  let range = { lower: null, upper: null };
+  for (const comparator of comparators) {
+    const next = comparatorRange(comparator);
+    if (!next) {
+      return null;
+    }
+    range = {
+      lower: tighterLower(range.lower, next.lower),
+      upper: tighterUpper(range.upper, next.upper),
+    };
+  }
+  return range;
+}
+
+function isNonEmptyRange(range) {
+  if (!range.lower || !range.upper) {
+    return false;
+  }
+  const comparison = compareVersions(range.lower.version, range.upper.version);
+  return comparison < 0 || (comparison === 0 && range.lower.inclusive && range.upper.inclusive);
+}
+
+function isContainedInBand(range, lower, upper) {
+  if (!isNonEmptyRange(range) || compareVersions(range.lower.version, lower) < 0) {
+    return false;
+  }
+  const upperComparison = compareVersions(range.upper.version, upper);
+  return upperComparison < 0 || (upperComparison === 0 && !range.upper.inclusive);
+}
+
 function requirementMatches(declared, policyRequirement) {
   if (policyRequirement.startsWith("=")) {
     return declared.replaceAll(" ", "") === policyRequirement.replaceAll(" ", "");
   }
-
-  const declaredVersion = declared.match(/\d+(?:\.\d+)*/)?.[0];
-  const policyVersion = policyRequirement.match(/\d+(?:\.\d+)*/)?.[0];
-  if (!declaredVersion || !policyVersion) {
+  const approved = parseVersion(policyRequirement);
+  if (!approved || approved.specified > 2) {
     return false;
   }
-
-  const declaredParts = declaredVersion.split(".");
-  const policyParts = policyVersion.split(".");
-  return policyParts.every((part, index) => declaredParts[index] === part);
+  const approvedUpper = incrementVersion(approved.version, approved.specified - 1);
+  const branches = declared.split("||").map((branch) => parseRequirementBranch(branch.trim()));
+  return (
+    branches.length > 0 &&
+    branches.every((branch) => branch && isContainedInBand(branch, approved.version, approvedUpper))
+  );
 }
 
-function checkDirectDependency(owner, dependency, policy) {
+function checkDirectDependency(owner, dependency, policy, workspaceMemberPaths) {
   const diagnostics = [];
 
   if (dependency.source?.startsWith("git+")) {
@@ -37,6 +206,12 @@ function checkDirectDependency(owner, dependency, policy) {
   }
 
   if (dependency.source === null) {
+    const memberPath = workspaceMemberPaths.get(dependency.name);
+    if (!dependency.path || !memberPath || resolve(dependency.path) !== memberPath) {
+      diagnostics.push(
+        `UNAPPROVED_PATH_SOURCE ${owner} -> ${dependency.name}: ${dependency.path ?? "<missing path>"} is not a workspace member`,
+      );
+    }
     return diagnostics;
   }
 
@@ -48,6 +223,12 @@ function checkDirectDependency(owner, dependency, policy) {
     return diagnostics;
   }
 
+  const allowedOwners = [...(record.owners ?? [])].sort();
+  if (!allowedOwners.includes(owner)) {
+    diagnostics.push(
+      `UNAPPROVED_DEPENDENCY_OWNER ${owner} -> ${dependency.name}: allowed owners ${allowedOwners.join(", ") || "<none>"}`,
+    );
+  }
   if (record.decisionState !== "approved") {
     diagnostics.push(
       `CANDIDATE_NOT_APPROVED ${owner} -> ${dependency.name}: decision state ${record.decisionState ?? "missing"}`,
@@ -69,11 +250,19 @@ function checkDirectDependency(owner, dependency, policy) {
 
 export function checkDependencies(metadata, policy) {
   const workspaceMembers = new Set(metadata.workspace_members);
+  const workspaceMemberPaths = new Map(
+    metadata.packages
+      .filter((cargoPackage) => workspaceMembers.has(cargoPackage.id) && cargoPackage.manifest_path)
+      .map((cargoPackage) => [cargoPackage.name, resolve(dirname(cargoPackage.manifest_path))]),
+  );
   const diagnostics = [];
 
   for (const cargoPackage of metadata.packages) {
     if (cargoPackage.source?.startsWith("git+")) {
       diagnostics.push(`UNAPPROVED_GIT_SOURCE ${cargoPackage.name}: ${cargoPackage.source}`);
+    }
+    if (cargoPackage.source?.startsWith("registry+") && cargoPackage.source !== CRATES_IO_SOURCE) {
+      diagnostics.push(`UNAPPROVED_REGISTRY_SOURCE ${cargoPackage.name}: ${cargoPackage.source}`);
     }
   }
 
@@ -86,7 +275,9 @@ export function checkDependencies(metadata, policy) {
       if (dependency.kind !== null && dependency.kind !== "build") {
         continue;
       }
-      diagnostics.push(...checkDirectDependency(workspacePackage.name, dependency, policy));
+      diagnostics.push(
+        ...checkDirectDependency(workspacePackage.name, dependency, policy, workspaceMemberPaths),
+      );
     }
   }
 
@@ -140,9 +331,14 @@ export function loadLockedCargoMetadata(workspaceRoot = WORKSPACE_ROOT) {
   }
 }
 
+export function resolveMetadataInput(stdin, loadLockedMetadata = () => loadLockedCargoMetadata()) {
+  const lockedMetadata = loadLockedMetadata();
+  return stdin ? JSON.parse(stdin) : lockedMetadata;
+}
+
 async function main() {
   const stdin = await readStdin();
-  const metadata = stdin ? JSON.parse(stdin) : loadLockedCargoMetadata();
+  const metadata = resolveMetadataInput(stdin);
   const policy = JSON.parse(readFileSync(POLICY_URL, "utf8"));
   const diagnostics = checkDependencies(metadata, policy);
 
