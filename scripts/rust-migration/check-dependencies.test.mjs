@@ -338,6 +338,25 @@ test("external local path dependency cannot bypass allowlist review", () => {
   ]);
 });
 
+test("resolved external path replacement cannot bypass crates.io source review", () => {
+  const diagnostics = checkDependencies(
+    metadataWithDependency(registryDependency("serde", "^1.0"), [
+      {
+        id: "path+file:///outside/serde#1.0.0",
+        name: "serde",
+        source: null,
+        manifest_path: "/outside/serde/Cargo.toml",
+        dependencies: [],
+      },
+    ]),
+    policyFor("serde"),
+  );
+
+  assert.deepEqual(diagnostics, [
+    "UNAPPROVED_PATH_SOURCE serde: /outside/serde/Cargo.toml is not a workspace member",
+  ]);
+});
+
 test("alternate registry source anywhere in Cargo metadata fails", () => {
   const source = "registry+https://registry.example.com/index";
   const diagnostics = checkDependencies(

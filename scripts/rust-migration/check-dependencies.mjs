@@ -264,6 +264,11 @@ export function checkDependencies(metadata, policy) {
     if (cargoPackage.source?.startsWith("registry+") && cargoPackage.source !== CRATES_IO_SOURCE) {
       diagnostics.push(`UNAPPROVED_REGISTRY_SOURCE ${cargoPackage.name}: ${cargoPackage.source}`);
     }
+    if (cargoPackage.source === null && !workspaceMembers.has(cargoPackage.id)) {
+      diagnostics.push(
+        `UNAPPROVED_PATH_SOURCE ${cargoPackage.name}: ${cargoPackage.manifest_path ?? "<missing manifest path>"} is not a workspace member`,
+      );
+    }
   }
 
   for (const workspacePackage of metadata.packages) {
