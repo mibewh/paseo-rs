@@ -1,0 +1,35 @@
+[workspace]
+members = [
+  "crates/paseo-wire",
+  "crates/paseo-core",
+  "crates/paseo-storage",
+  "crates/paseo-terminal",
+  "crates/paseo-providers",
+  "crates/paseo-client-core",
+  "crates/paseo-daemon",
+  "crates/paseo-cli",
+  "crates/paseo-test-support",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/getpaseo/paseo"
+publish = false
+
+[workspace.dependencies]
+paseo-wire = { version = "=0.1.0", path = "crates/paseo-wire" }
+paseo-core = { version = "=0.1.0", path = "crates/paseo-core" }
+paseo-storage = { version = "=0.1.0", path = "crates/paseo-storage" }
+paseo-terminal = { version = "=0.1.0", path = "crates/paseo-terminal" }
+paseo-providers = { version = "=0.1.0", path = "crates/paseo-providers" }
+paseo-client-core = { version = "=0.1.0", path = "crates/paseo-client-core" }
+paseo-test-support = { version = "=0.1.0", path = "crates/paseo-test-support" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

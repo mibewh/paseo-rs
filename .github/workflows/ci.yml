@@ -18,6 +18,46 @@ env:
   ONNXRUNTIME_NODE_INSTALL: skip
 
 jobs:
+  rust-checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    name: rust-checks (${{ matrix.os }})
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal --component clippy,rustfmt
+          rustup target add aarch64-apple-ios aarch64-linux-android --toolchain 1.97.0
+
+      - name: Restore Cargo cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny
+
+      - name: Run Rust checks
+        run: |
+          npm run rust:format:check
+          cargo check --workspace --all-targets
+          npm run rust:lint
+          cargo test --workspace
+          cargo deny check
+
   format:
     runs-on: ubuntu-latest
     env:

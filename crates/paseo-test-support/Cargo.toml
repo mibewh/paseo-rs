@@ -1,0 +1,16 @@
+[package]
+name = "paseo-test-support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+paseo-wire.workspace = true
+paseo-core.workspace = true
+paseo-storage.workspace = true
+paseo-terminal.workspace = true
+paseo-providers.workspace = true
+paseo-client-core.workspace = true
